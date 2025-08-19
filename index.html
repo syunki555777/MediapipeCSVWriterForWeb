@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="ja">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>MediaPipe Pose → CSV（シンプルUI+停止/残り時間）</title>
+    <style>
+        :root { --bg:#0f1115; --card:#161922; --fg:#e6e6e6; --muted:#a5a9b8; --accent:#5dd0ff; }
+        body{margin:0; font-family: ui-sans-serif,system-ui; background:var(--bg); color:var(--fg);}
+        header{padding:16px; text-align:center; background:#11161f;}
+        h1{margin:0; font-size:20px;}
+        main{max-width:960px; margin:0 auto; padding:20px;}
+        .drop{display:flex;align-items:center;justify-content:center;text-align:center; padding:40px; border:2px dashed #3a4c70; border-radius:14px; background: #0d1220; color:#b8c1de; cursor:pointer}
+        .drop.dragover{border-color:var(--accent); box-shadow: 0 0 0 3px rgba(93,208,255,.16) inset}
+        video,canvas{width:100%; max-height:480px; background:#000; border-radius:12px;}
+        #progress{width:100%; margin-top:8px;}
+        #status{margin:12px 0; font-size:14px; color:var(--muted)}
+        #controls{margin:12px 0;}
+        button{padding:8px 12px; border-radius:8px; border:1px solid #2a334a; background:#1b2a3f; color:#dbe8ff; cursor:pointer}
+        button:disabled{opacity:.5; cursor:not-allowed}
+        details{margin-top:20px; background:#161922; padding:12px; border-radius:10px;}
+        summary{cursor:pointer; font-weight:600; color:#cbd1e5;}
+        label{display:block; margin:6px 0; font-size:14px;}
+        input,select{margin-top:4px; padding:6px; border-radius:6px; border:1px solid #2a334a; background:#0f1522; color:var(--fg)}
+    </style>
+</head>
+<body>
+<header>
+    <h1>MediaPipe Pose → CSV</h1>
+    <div style="font-size:12px;color:#888">ドラッグ＆ドロップするだけでCSVを出力</div>
+</header>
+<main>
+    <div id="drop" class="drop">ここに動画をドラッグ＆ドロップ、またはクリックして選択</div>
+    <input id="file" type="file" accept="video/*" multiple hidden />
+    <div id="controls">
+        <button id="stopBtn" disabled>停止</button>
+    </div>
+    <div id="status">待機中…</div>
+    <progress id="progress" value="0" max="1" style="display:none"></progress>
+    <div id="eta" style="font-size:13px;color:#9fb0d8"></div>
+
+    <div style="margin-top:20px">
+        <canvas id="c"></canvas>
+    </div>
+
+    <details>
+        <summary>詳細設定</summary>
+        <label>モデル:
+            <select id="model">
+                <option value="./models/pose_landmarker_lite.task">lite</option>
+                <option value="./models/pose_landmarker_full.task">full</option>
+                <option value="./models/pose_landmarker_heavy.task">heavy</option>
+            </select>
+        </label>
+        <label>ターゲットFPS:<input id="fps" type="number" min="1" max="60" value="30"></label>
+        <label><input id="useWorld" type="checkbox"/> 3D(world)座標を出力</label>
+        <label><input id="includeVis" type="checkbox" checked/> visibility列を含める</label>
+        <label><input id="preview" type="checkbox" checked/> プレビュー描画</label>
+        <label>先頭スキップ:<input id="skipHead" type="number" min="0" step="0.1" value="0"> 秒</label>
+        <label>末尾スキップ:<input id="skipTail" type="number" min="0" step="0.1" value="0"> 秒</label>
+    </details>
+</main>
+
+<script type="module">
+    import vision from './tasks-vision/tasks-vision@0.10.3.js';
+    const { PoseLandmarker, FilesetResolver, DrawingUtils } = vision;
+
+    const drop = document.getElementById('drop');
+    const fileInput = document.getElementById('file');
+    const status = document.getElementById('status');
+    const prog = document.getElementById('progress');
+    const canvas = document.getElementById('c');
+    const ctx = canvas.getContext('2d');
+    const stopBtn = document.getElementById('stopBtn');
+    const eta = document.getElementById('eta');
+
+    const modelSel = document.getElementById('model');
+    const fpsInp = document.getElementById('fps');
+    const useWorld = document.getElementById('useWorld');
+    const includeVis = document.getElementById('includeVis');
+    const preview = document.getElementById('preview');
+    const skipHead = document.getElementById('skipHead');
+    const skipTail = document.getElementById('skipTail');
+
+    let drawingUtils = new DrawingUtils(ctx);
+    let stopFlag = false;
+
+    drop.addEventListener('click', ()=>fileInput.click());
+    drop.addEventListener('dragover', e=>{ e.preventDefault(); drop.classList.add('dragover'); });
+    drop.addEventListener('dragleave', ()=> drop.classList.remove('dragover'));
+    drop.addEventListener('drop', e=>{
+        e.preventDefault(); drop.classList.remove('dragover');
+        const files = [...e.dataTransfer.files].filter(f=>f.type.startsWith('video/'));
+        if (files.length) start(files);
+    });
+    fileInput.addEventListener('change', ()=>{ if(fileInput.files.length) start([...fileInput.files]); });
+
+    stopBtn.addEventListener('click', ()=>{ stopFlag = true; status.textContent = '停止要求を受け付けました'; });
+
+    async function start(files){
+        status.textContent = 'モデルを読み込み中…';
+        stopFlag = false;
+        stopBtn.disabled = false;
+        const filesetResolver = await FilesetResolver.forVisionTasks('./tasks-vision/wasm');
+        const landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+            baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
+            runningMode: 'VIDEO', numPoses: 1
+        });
+
+        for (const f of files){
+            if (stopFlag) break;
+            status.textContent = `${f.name} を解析中…`;
+            await processFile(landmarker, f);
+            if (stopFlag) break;
+            status.textContent = `${f.name} 完了。CSVをダウンロードしました。`;
+        }
+        stopBtn.disabled = true;
+        if (!stopFlag) setTimeout(()=>{ status.textContent = '待機中…'; eta.textContent=''; }, 3000);
+    }
+
+    async function processFile(landmarker, file){
+        const video = document.createElement('video');
+        video.src = URL.createObjectURL(file);
+        await new Promise(r=> video.onloadedmetadata=r);
+
+        const head = Number(skipHead.value)||0;
+        const tail = Number(skipTail.value)||0;
+        const startAt = head;
+        const endAt = video.duration - tail;
+
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+
+        const targetFps = Math.min(60, Math.max(1, Number(fpsInp.value)||30));
+        const step = 1/targetFps;
+
+        const colsPerLm = includeVis.checked?4:3;
+        const hdr=["frame","time_ms"];
+        for(let i=0;i<33;i++){
+            hdr.push(`l${i}_x`,`l${i}_y`,`l${i}_z`);
+            if(colsPerLm===4) hdr.push(`l${i}_v`);
+        }
+        const rows=[hdr.join(",")];
+
+        const totalFrames = Math.floor((endAt-startAt)*targetFps)+1;
+        let fidx=0;
+        const startTime = performance.now();
+
+        for(let t=startAt;t<=endAt;t+=step){
+            if (stopFlag) break;
+            video.currentTime=t;
+            await new Promise(r=> video.onseeked=r);
+            const res=landmarker.detectForVideo(video,performance.now());
+            if(preview.checked) draw(res,video);
+            rows.push(packRow(res,fidx++,t,colsPerLm));
+            prog.value=fidx/totalFrames; prog.style.display='block';
+            // ETA計算
+            const elapsed=(performance.now()-startTime)/1000;
+            const fpsNow=fidx/elapsed;
+            const remaining=(totalFrames-fidx)/fpsNow;
+            eta.textContent = `残り時間: ${remaining.toFixed(1)} 秒`;
+        }
+        prog.style.display='none';
+        const csv=rows.join('\n');
+        const outName=file.name.replace(/\.[^.]+$/, '')+`_pose.csv`;
+        download(csv,outName);
+        if (!stopFlag){
+
+        } else {
+            status.textContent = '処理を停止しました';
+        }
+    }
+
+    function draw(res,video){
+        ctx.clearRect(0,0,canvas.width,canvas.height);
+        ctx.drawImage(video,0,0,canvas.width,canvas.height);
+        if(res&&res.landmarks){
+            for(const lms of res.landmarks){
+                drawingUtils.drawLandmarks(lms,{color:'#0ff'});
+                drawingUtils.drawConnectors(lms, PoseLandmarker.POSE_CONNECTIONS,{color:'#0af'});
+            }
+        }
+    }
+
+    function packRow(res,idx,t,colsPerLm){
+        const arr=new Array(2+33*colsPerLm).fill('');
+        arr[0]=idx; arr[1]=Math.round(t*1000);
+        const key=useWorld.checked?'worldLandmarks':'landmarks';
+        if(res&&res[key]&&res[key].length){
+            const lm=res[key][0];
+            for(let i=0;i<Math.min(33,lm.length);i++){
+                const p=lm[i]; const base=2+i*colsPerLm;
+                arr[base]=num(p.x); arr[base+1]=num(p.y); arr[base+2]=num(p.z);
+                if(colsPerLm===4) arr[base+3]=p.visibility==null?'':num(p.visibility);
+            }
+        }
+        return arr.join(',');
+    }
+    const num=n=>n==null?"":(+n).toFixed(6);
+
+    function download(text,name){
+        const blob=new Blob([text],{type:'text/csv'});
+        const a=document.createElement('a');
+        a.href=URL.createObjectURL(blob); a.download=name; a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+    }
+</script>
+</body>
+</html>

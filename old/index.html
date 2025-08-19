@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MediaPipe Pose プロトタイプ</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="container">
+    <h1>歩行動画 Pose推定ツール</h1>
+    <p>スマホで撮影した歩行動画をアップロードしてください。</p>
+
+    <div class="card">
+        <input type="file" id="video-upload" accept="video/mp4,video/quicktime">
+        <button id="start-button" disabled>処理を開始</button>
+    </div>
+
+    <div id="progress-area" class="hidden">
+        <h2>処理状況</h2>
+        <progress id="progress-bar" value="0" max="100"></progress>
+        <p id="progress-text">準備中...</p>
+    </div>
+
+    <div id="result-area" class="hidden">
+        <h2>処理完了</h2>
+        <p>CSVファイルの準備ができました。</p>
+        <a id="download-csv" class="button" download="pose_wide.csv">CSVをダウンロード</a>
+    </div>
+</div>
+
+
+<script type="module" src="main.js"></script>
+</body>
+</html>
