@@ -1,78 +1,133 @@
 <!doctype html>
 <html lang="ja">
 <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>MediaPipe Pose → CSV（シンプルUI+停止/残り時間）</title>
+    <meta charset="utf-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>MediaPipe Pose → CSV（P2P対応・完全ローカル配信）</title>
     <style>
         :root { --bg:#0f1115; --card:#161922; --fg:#e6e6e6; --muted:#a5a9b8; --accent:#5dd0ff; }
         body{margin:0; font-family: ui-sans-serif,system-ui; background:var(--bg); color:var(--fg);}
         header{padding:16px; text-align:center; background:#11161f;}
         h1{margin:0; font-size:20px;}
-        main{max-width:960px; margin:0 auto; padding:20px;}
+        main{max-width:980px; margin:0 auto; padding:20px;}
+        .card{background:#161922;border:1px solid #2a334a;border-radius:12px;padding:14px;margin-bottom:16px}
+        .row{display:flex; gap:10px; align-items:center; flex-wrap:wrap}
         .drop{display:flex;align-items:center;justify-content:center;text-align:center; padding:40px; border:2px dashed #3a4c70; border-radius:14px; background: #0d1220; color:#b8c1de; cursor:pointer}
         .drop.dragover{border-color:var(--accent); box-shadow: 0 0 0 3px rgba(93,208,255,.16) inset}
-        video,canvas{width:100%; max-height:480px; background:#000; border-radius:12px;}
-        #progress{width:100%; margin-top:8px;}
-        #status{margin:12px 0; font-size:14px; color:var(--muted)}
-        #controls{margin:12px 0;}
+        video,canvas{width:100%; max-height:520px; background:#000; border-radius:12px;}
+        #status{font-size:14px; color:#cdd6f6}
+        .muted{color:#9fb0d8}
+        progress{width:100%; height:12px}
         button{padding:8px 12px; border-radius:8px; border:1px solid #2a334a; background:#1b2a3f; color:#dbe8ff; cursor:pointer}
         button:disabled{opacity:.5; cursor:not-allowed}
-        details{margin-top:20px; background:#161922; padding:12px; border-radius:10px;}
-        summary{cursor:pointer; font-weight:600; color:#cbd1e5;}
-        label{display:block; margin:6px 0; font-size:14px;}
-        input,select{margin-top:4px; padding:6px; border-radius:6px; border:1px solid #2a334a; background:#0f1522; color:var(--fg)}
+        label{font-size:14px}
+        input,select{padding:6px; border-radius:6px; border:1px solid #2a334a; background:#0f1522; color:var(--fg)}
+        details{margin-top:8px}
+        summary{cursor:pointer; color:#cbd1e5; font-weight:600}
+        .mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+        .kv{display:grid; grid-template-columns:140px 1fr; gap:6px 10px; font-size:13px}
+        .qr-wrap{display:flex; gap:16px; align-items:center}
     </style>
+    <!-- ライブラリはローカル配信（CDN不使用） -->
+    <script src="./lib/peerjs.min.js"></script>
+    <script src="./lib/qrious.min.js"></script>
 </head>
 <body>
 <header>
     <h1>MediaPipe Pose → CSV</h1>
-    <div style="font-size:12px;color:#888">ドラッグ＆ドロップするだけでCSVを出力</div>
+    <div style="font-size:12px;color:#888">ドラッグ＆ドロップ → CSV出力（P2P連携対応）</div>
 </header>
 <main>
-    <div id="drop" class="drop">ここに動画をドラッグ＆ドロップ、またはクリックして選択</div>
-    <input id="file" type="file" accept="video/*" multiple hidden />
-    <div id="controls">
-        <button id="stopBtn" disabled>停止</button>
-    </div>
-    <div id="status">待機中…</div>
-    <progress id="progress" value="0" max="1" style="display:none"></progress>
-    <div id="eta" style="font-size:13px;color:#9fb0d8"></div>
 
-    <div style="margin-top:20px">
+    <!-- 入出力 -->
+    <section class="card">
+        <div class="row">
+            <div class="drop" id="drop">ここに動画をドラッグ＆ドロップ、またはクリックして選択</div>
+            <input id="file" type="file" accept="video/*" multiple hidden />
+        </div>
+
+        <div class="row" style="margin-top:10px">
+            <label class="row" style="gap:6px">
+                処理先：
+                <label><input type="radio" name="dest" value="local" checked> ローカル</label>
+                <label><input type="radio" name="dest" value="remote"> リモート（接続時）</label>
+            </label>
+            <button id="stopBtn" disabled>停止</button>
+        </div>
+
+        <div id="status" class="row" style="margin-top:6px">待機中…</div>
+        <progress id="progress" value="0" max="1" style="display:none"></progress>
+        <div id="eta" class="muted" style="font-size:13px"></div>
+
+        <details>
+            <summary>詳細設定</summary>
+            <div class="row" style="margin-top:6px">
+                <label>モデル：
+                    <select id="model">
+                        <option value="./models/pose_landmarker_lite.task">lite</option>
+                        <option value="./models/pose_landmarker_full.task">full</option>
+                        <option value="./models/pose_landmarker_heavy.task">heavy</option>
+                    </select>
+                </label>
+                <label>ターゲットFPS：<input id="fps" type="number" min="1" max="60" value="30"></label>
+                <label><input id="useWorld" type="checkbox"> 3D(world)座標</label>
+                <label><input id="includeVis" type="checkbox" checked> visibility列</label>
+                <label><input id="preview" type="checkbox" checked> プレビュー描画</label>
+                <label>先頭スキップ：<input id="skipHead" type="number" min="0" step="0.1" value="0" style="width:90px"> 秒</label>
+                <label>末尾スキップ：<input id="skipTail" type="number" min="0" step="0.1" value="0" style="width:90px"> 秒</label>
+            </div>
+        </details>
+    </section>
+
+    <!-- プレビュー -->
+    <section class="card">
         <canvas id="c"></canvas>
-    </div>
+    </section>
 
-    <details>
-        <summary>詳細設定</summary>
-        <label>モデル:
-            <select id="model">
-                <option value="./models/pose_landmarker_lite.task">lite</option>
-                <option value="./models/pose_landmarker_full.task">full</option>
-                <option value="./models/pose_landmarker_heavy.task">heavy</option>
-            </select>
-        </label>
-        <label>ターゲットFPS:<input id="fps" type="number" min="1" max="60" value="30"></label>
-        <label><input id="useWorld" type="checkbox"/> 3D(world)座標を出力</label>
-        <label><input id="includeVis" type="checkbox" checked/> visibility列を含める</label>
-        <label><input id="preview" type="checkbox" checked/> プレビュー描画</label>
-        <label>先頭スキップ:<input id="skipHead" type="number" min="0" step="0.1" value="0"> 秒</label>
-        <label>末尾スキップ:<input id="skipTail" type="number" min="0" step="0.1" value="0"> 秒</label>
-    </details>
+    <!-- セッション（ホスト or クライアント） -->
+    <section class="card">
+        <div class="row">
+            <strong>セッション</strong>
+            <span id="role" class="muted">初期化中…</span>
+            <span id="connState" class="muted"></span>
+        </div>
+        <div class="kv" style="margin-top:8px">
+            <div>セッションURL</div>
+            <div><span id="peerUrl" class="mono"></span> <button id="copyUrl">コピー</button></div>
+            <div>QRコード</div>
+            <div class="qr-wrap">
+                <canvas id="qr" width="140" height="140" style="background:#fff;border-radius:8px"></canvas>
+                <div class="muted" style="font-size:12px">
+                    スマホで読み取ってアクセスすると本機へ接続します。<br>
+                    接続後は「処理先：リモート」を選ぶと、スマホから本機へ動画を送って本機で解析できます。
+                </div>
+            </div>
+        </div>
+    </section>
+
 </main>
 
 <script type="module">
     import vision from './tasks-vision/tasks-vision@0.10.3.js';
     const { PoseLandmarker, FilesetResolver, DrawingUtils } = vision;
 
+    // ==========================
+    // UI refs
+    // ==========================
+    const roleEl = document.getElementById('role');
+    const connStateEl = document.getElementById('connState');
+    const peerUrlEl = document.getElementById('peerUrl');
+    const copyUrlBtn = document.getElementById('copyUrl');
+    const qrCanvas = document.getElementById('qr');
+
     const drop = document.getElementById('drop');
     const fileInput = document.getElementById('file');
+    const stopBtn = document.getElementById('stopBtn');
     const status = document.getElementById('status');
     const prog = document.getElementById('progress');
+    const eta = document.getElementById('eta');
     const canvas = document.getElementById('c');
     const ctx = canvas.getContext('2d');
-    const stopBtn = document.getElementById('stopBtn');
-    const eta = document.getElementById('eta');
 
     const modelSel = document.getElementById('model');
     const fpsInp = document.getElementById('fps');
@@ -81,55 +136,214 @@
     const preview = document.getElementById('preview');
     const skipHead = document.getElementById('skipHead');
     const skipTail = document.getElementById('skipTail');
+    const destRadios = Array.from(document.querySelectorAll('input[name="dest"]'));
 
-    let drawingUtils = new DrawingUtils(ctx);
-    let stopFlag = false;
+    // ==========================
+    // Pose runtime
+    // ==========================
+    const filesetResolver = await FilesetResolver.forVisionTasks('./tasks-vision/wasm');
+    const drawingUtils = new DrawingUtils(ctx);
+    let landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+        baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
+        runningMode: 'VIDEO', numPoses: 1
+    });
+    modelSel.addEventListener('change', async ()=>{
+        landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
+            baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
+            runningMode: 'VIDEO', numPoses: 1
+        });
+    });
 
+    // ==========================
+    // Session (PeerJS)
+    // ==========================
+    const params = new URLSearchParams(location.search);
+    const hostPeerId = params.get('peer'); // ← ある＝この端末はクライアント（join）
+    let myPeer, dataConn = null, isHost = !hostPeerId;
+
+    // Peerサーバ設定：同一オリジンの /peerjs を想定
+    // もし別ポートで立てるなら例：{host:'localhost', port:9000, path:'/peerjs', secure:false}
+    const PEER_OPTIONS = {
+        debug: 3,
+        // 省略でもCloudに繋がりますが、明示しておくとデバッグしやすいです
+        host: '0.peerjs.com',
+        port: 443,
+        path: '/',
+        secure: true,
+        config: {
+            iceServers: [
+                {urls: 'stun:stun.l.google.com:19302'}
+                // Cloud側でTURNが供給されます。必要に応じて自前TURNも追記可。
+            ],
+            iceTransportPolicy: 'relay',   // ★常時TURN（FW下での安定優先）
+            bundlePolicy: 'balanced',
+            rtcpMuxPolicy: 'require'
+        }
+    };
+
+
+    myPeer = new window.Peer(undefined, PEER_OPTIONS);
+
+    myPeer.on('open', id=>{
+        if (isHost){
+            roleEl.textContent = '役割：ホスト（受信して解析する側）';
+            const url = `${location.origin}${location.pathname}?peer=${id}`;
+            peerUrlEl.textContent = url;
+            copyUrlBtn.onclick = ()=>{ navigator.clipboard.writeText(url); copyUrlBtn.textContent='コピー済み'; setTimeout(()=>copyUrlBtn.textContent='コピー',1200); };
+            new window.QRious({ element: qrCanvas, value: url, size: 140, level: 'M' });
+            connStateEl.textContent = '接続待機中…';
+        }else{
+            roleEl.textContent = '役割：クライアント（送信/ローカル処理の両方可）';
+            peerUrlEl.textContent = '(QRからアクセス)';
+            connStateEl.textContent = '接続中…';
+            connectToHost(hostPeerId);
+        }
+    });
+
+    myPeer.on('connection', (conn) => { try{ conn.serialization = 'binary'; }catch{} setConnection(conn,true); });
+
+    myPeer.on('disconnected', () => {
+        connStateEl.textContent = 'サーバ接続が切断 → 再接続中…';
+        try { myPeer.reconnect(); } catch {}
+    });
+    myPeer.on('close', () => {
+        connStateEl.textContent = 'Peerが閉じられました';
+    });
+
+    function connectToHost(id){
+        try{
+            const conn = myPeer.connect(hostPeerId, { serialization: 'binary' });
+            setConnection(conn, /*incoming*/false);
+        }catch(e){
+            connStateEl.textContent = '接続失敗: ' + e.message;
+        }
+    }
+
+    function setConnection(conn, incoming){
+        dataConn = conn;
+        dataConn.on('open', ()=>{
+            connStateEl.textContent = '接続済み';
+            // クライアント側は既定で「処理先：リモート」を選ぶ
+            if (!isHost){
+                setDest('remote');
+            }
+        });
+        dataConn.on('close', ()=>{
+            connStateEl.textContent = '切断されました';
+            if (!isHost) setDest('local');
+        });
+        dataConn.on('error', e=>{
+            connStateEl.textContent = '通信エラー: ' + (e?.message||e);
+        });
+        dataConn.on('data', onConnData);
+    }
+
+    async function waitConnOpen(conn){
+        if (conn.open) return;
+        await new Promise((resolve, reject) => {
+            const onOpen = () => { cleanup(); resolve(); };
+            const onErr  = e  => { cleanup(); reject(e); };
+            const onClose= () => { cleanup(); reject(new Error('closed before open')); };
+            function cleanup(){ conn.off?.('open', onOpen); conn.off?.('error', onErr); conn.off?.('close', onClose); }
+            conn.on('open', onOpen); conn.on('error', onErr); conn.on('close', onClose);
+        });
+    }
+
+    // DataChannelの bufferedAmount が閾値を下回るまで待つ
+    async function waitBufferLow(conn, threshold = 512 * 1024){ // 512KB
+        const dc = conn._dc; // PeerJSの内部ハンドル（非公開だが実用上OK）
+        if (!dc) return;
+        while (dc.bufferedAmount > threshold) {
+            await new Promise(r=>setTimeout(r, 5));
+            if (!conn.open) throw new Error('connection closed during backpressure wait');
+        }
+    }
+
+    // ==========================
+    // File drop / select
+    // ==========================
     drop.addEventListener('click', ()=>fileInput.click());
     drop.addEventListener('dragover', e=>{ e.preventDefault(); drop.classList.add('dragover'); });
     drop.addEventListener('dragleave', ()=> drop.classList.remove('dragover'));
     drop.addEventListener('drop', e=>{
         e.preventDefault(); drop.classList.remove('dragover');
         const files = [...e.dataTransfer.files].filter(f=>f.type.startsWith('video/'));
-        if (files.length) start(files);
+        if (files.length) handleFiles(files);
     });
-    fileInput.addEventListener('change', ()=>{ if(fileInput.files.length) start([...fileInput.files]); });
+    fileInput.addEventListener('change', ()=>{ if(fileInput.files.length) handleFiles([...fileInput.files]); });
 
-    stopBtn.addEventListener('click', ()=>{ stopFlag = true; status.textContent = '停止要求を受け付けました'; });
+    function setDest(v){
+        destRadios.forEach(r=> r.checked = (r.value===v));
+    }
+    function getDest(){
+        const r = destRadios.find(r=>r.checked);
+        return r ? r.value : 'local';
+    }
 
-    async function start(files){
-        status.textContent = 'モデルを読み込み中…';
-        stopFlag = false;
-        stopBtn.disabled = false;
-        const filesetResolver = await FilesetResolver.forVisionTasks('./tasks-vision/wasm');
-        const landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
-            baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
-            runningMode: 'VIDEO', numPoses: 1
-        });
+    function handleFiles(files){
+        if (getDest()==='remote'){
+            if (!dataConn || dataConn.open!==true){
+                status.textContent='リモート未接続です。ローカル処理に切り替えます。';
+                setDest('local');
+            }else{
+                // 送信
+                sendFilesToPeer(files);
+                return;
+            }
+        }
+        // ローカル処理
+        startLocal(files);
+    }
 
+    // ==========================
+    // Local processing (unchanged logic)
+    // ==========================
+    let stopFlag = false;
+    stopBtn.addEventListener('click', ()=>{
+        if (getDest()==='remote'){
+            if (dataConn && dataConn.open) dataConn.send({type:'stop'});
+            status.textContent='停止要求を送信しました';
+        }else{
+            stopFlag = true;
+            status.textContent='停止要求を受け付けました';
+        }
+    });
+
+    async function startLocal(files){
+        stopFlag=false; stopBtn.disabled=false;
         for (const f of files){
             if (stopFlag) break;
             status.textContent = `${f.name} を解析中…`;
-            await processFile(landmarker, f);
+            await processFile(landmarker, f, /*report*/(p)=>updateProgressUI(p), /*remote*/false);
             if (stopFlag) break;
             status.textContent = `${f.name} 完了。CSVをダウンロードしました。`;
         }
-        stopBtn.disabled = true;
-        if (!stopFlag) setTimeout(()=>{ status.textContent = '待機中…'; eta.textContent=''; }, 3000);
+        stopBtn.disabled=true;
+        if (!stopFlag) setTimeout(()=>{ status.textContent='待機中…'; eta.textContent=''; }, 1500);
     }
 
-    async function processFile(landmarker, file){
+    function updateProgressUI({fidx, totalFrames, etaSec}){
+        prog.max = 1; prog.value = totalFrames? (fidx/totalFrames):0; prog.style.display='block';
+        eta.textContent = `残り時間: ${formatSec(etaSec)}`;
+    }
+    function formatSec(s){
+        if (!isFinite(s)||s<0) return '--:--';
+        const m = Math.floor(s/60), sec = Math.round(s%60);
+        return `${String(m).padStart(1,'0')}:${String(sec).padStart(2,'0')}`;
+    }
+
+    async function processFile(landmarker, file, onProgress, isRemote){
         const video = document.createElement('video');
         video.src = URL.createObjectURL(file);
-        await new Promise(r=> video.onloadedmetadata=r);
+        await new Promise(r=> video.onloadedmetadata = r);
 
         const head = Number(skipHead.value)||0;
         const tail = Number(skipTail.value)||0;
         const startAt = head;
-        const endAt = video.duration - tail;
+        const endAt = Math.max(head, video.duration - tail);
 
-        canvas.width = video.videoWidth;
-        canvas.height = video.videoHeight;
+        canvas.width = video.videoWidth || 1280;
+        canvas.height = video.videoHeight || 720;
 
         const targetFps = Math.min(60, Math.max(1, Number(fpsInp.value)||30));
         const step = 1/targetFps;
@@ -146,27 +360,39 @@
         let fidx=0;
         const startTime = performance.now();
 
-        for(let t=startAt;t<=endAt;t+=step){
+        for(let t=startAt; t<=endAt+1e-6; t+=step){
             if (stopFlag) break;
-            video.currentTime=t;
-            await new Promise(r=> video.onseeked=r);
-            const res=landmarker.detectForVideo(video,performance.now());
-            if(preview.checked) draw(res,video);
+            video.currentTime = t;
+            await new Promise(r=> video.onseeked = r);
+            const res = landmarker.detectForVideo(video, performance.now());
+            if (preview.checked) draw(res, video);
             rows.push(packRow(res,fidx++,t,colsPerLm));
-            prog.value=fidx/totalFrames; prog.style.display='block';
-            // ETA計算
+
             const elapsed=(performance.now()-startTime)/1000;
-            const fpsNow=fidx/elapsed;
-            const remaining=(totalFrames-fidx)/fpsNow;
-            eta.textContent = `残り時間: ${remaining.toFixed(1)} 秒`;
+            const fpsNow = Math.max(0.1, fidx/Math.max(elapsed,1e-6));
+            const etaSec = Math.max(0, (totalFrames - fidx) / fpsNow);
+            onProgress?.({fidx,totalFrames,etaSec});
+
+            // リモートへも進捗を通知
+            if (isRemote && dataConn?.open) {
+                dataConn.send({type:'progress', fidx, totalFrames, etaSec});
+            }
+            // UIを落ち着かせる
+            await new Promise(r=>requestAnimationFrame(r));
         }
         prog.style.display='none';
-        const csv=rows.join('\n');
-        const outName=file.name.replace(/\.[^.]+$/, '')+`_pose.csv`;
-        download(csv,outName);
-        if (!stopFlag){
 
+        if (!stopFlag){
+            const csv = rows.join('\n');
+            const outName = file.name.replace(/\.[^.]+$/, '') + `_pose_${useWorld.checked? 'world_':''}${Math.round(targetFps)}fps.csv`;
+            download(csv, outName);
+            if (isRemote && dataConn?.open){
+                dataConn.send({type:'done', fileName: outName, rows: rows.length-1});
+            }
         } else {
+            if (isRemote && dataConn?.open){
+                dataConn.send({type:'stopped'});
+            }
             status.textContent = '処理を停止しました';
         }
     }
@@ -177,11 +403,10 @@
         if(res&&res.landmarks){
             for(const lms of res.landmarks){
                 drawingUtils.drawLandmarks(lms,{color:'#0ff'});
-                drawingUtils.drawConnectors(lms, PoseLandmarker.POSE_CONNECTIONS,{color:'#0af'});
+                drawingUtils.drawConnectors(lms, vision.PoseLandmarker.POSE_CONNECTIONS,{color:'#0af'});
             }
         }
     }
-
     function packRow(res,idx,t,colsPerLm){
         const arr=new Array(2+33*colsPerLm).fill('');
         arr[0]=idx; arr[1]=Math.round(t*1000);
@@ -196,14 +421,134 @@
         }
         return arr.join(',');
     }
-    const num=n=>n==null?"":(+n).toFixed(6);
-
+    const num=n=>n==null?"" : (+n).toFixed(6);
     function download(text,name){
         const blob=new Blob([text],{type:'text/csv'});
         const a=document.createElement('a');
         a.href=URL.createObjectURL(blob); a.download=name; a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),10000);
     }
+
+    // ==========================
+    // Remote send/receive (chunked)
+    // ==========================
+    async function sendFilesToPeer(files){
+        if (!dataConn?.open){ status.textContent = '接続がありません'; return; }
+        stopFlag=false; stopBtn.disabled=false;
+        for (const f of files){
+            if (stopFlag) break;
+            status.textContent = `リモートへ送信中: ${f.name}`;
+            await sendFileChunked(dataConn, f, (ratio)=>{
+                prog.value = ratio; prog.style.display='block';
+            });
+            prog.style.display='none';
+            status.textContent = `リモート処理待ち: ${f.name}`;
+        }
+    }
+
+    function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+    async function sendFileChunked(conn, file, onRatio){
+        await waitConnOpen(conn);
+
+        // メタはJSONで
+        conn.send({type:'file-meta', name:file.name, size:file.size, mime:file.type || 'application/octet-stream'});
+
+        const CHUNK  = 16 * 1024;   // ★iPhone配慮：さらに縮小
+        const WINDOW = 4;           // ★保守的：詰まりにくい
+        let offset = 0, inFlight = 0;
+
+        const onAck = m => { if (m && m.type === 'ack') inFlight = Math.max(0, inFlight-1); };
+        conn.on('data', onAck);
+
+        while (offset < file.size){
+            if (!conn.open) throw new Error('connection closed');
+            if (stopFlag){ conn.send({type:'stop'}); break; }
+
+            // backpressure（RTCの送信バッファが膨らんでいたら待つ）
+            await waitBufferLow(conn);
+
+            // ACKウィンドウ
+            while (inFlight >= WINDOW) await new Promise(r=>setTimeout(r, 4));
+
+            const end = Math.min(offset + CHUNK, file.size);
+            const buf = await file.slice(offset, end).arrayBuffer();
+
+            conn.send(buf);           // ★素のArrayBuffer
+            inFlight++;
+            offset = end;
+
+            onRatio?.(offset / file.size);
+            await new Promise(r=>requestAnimationFrame(r));
+        }
+
+        conn.send({type:'file-end'});
+        conn.off?.('data', onAck);
+    }
+
+
+    // 受信バッファ（ホスト側）
+    let recvBuf = [], recvBytes = 0, recvMeta = null;
+
+    async function onConnData(msg){
+        // ★バイナリ系は全吸収
+        if (msg instanceof ArrayBuffer || ArrayBuffer.isView(msg) || msg instanceof Blob) {
+            if (!recvMeta) return; // メタ未着なら受け捨て（プロトコル順守）
+
+            let ab;
+            if (msg instanceof ArrayBuffer) {
+                ab = msg;
+            } else if (ArrayBuffer.isView(msg)) {
+                ab = msg.buffer.slice(msg.byteOffset, msg.byteOffset + msg.byteLength);
+            } else {
+                ab = await msg.arrayBuffer();
+            }
+
+            recvBuf.push(ab);
+            recvBytes += ab.byteLength;
+
+            // 進捗 UI
+            prog.value = Math.min(1, recvBytes / (recvMeta.size || 1));
+            prog.style.display = 'block';
+            status.textContent = `受信中: ${recvMeta.name} ${Math.round((recvBytes/(recvMeta.size||1))*100)}%`;
+
+            // ACK返送（送信側のウィンドウを前進）
+            dataConn?.open && dataConn.send({type:'ack', received: recvBytes});
+            return;
+        }
+
+        // 以降はJSON制御
+        if (!msg || typeof msg !== 'object') return;
+
+        switch(msg.type){
+            case 'file-meta':
+                recvMeta = { name: msg.name, size: msg.size, mime: msg.mime || 'application/octet-stream' };
+                recvBuf = []; recvBytes = 0;
+                status.textContent = `受信中: ${recvMeta.name} (${Math.round(recvMeta.size/1024/1024)}MB)`;
+                break;
+
+            case 'file-end':
+                prog.style.display='none';
+                if (recvMeta){
+                    const blob = new Blob(recvBuf, {type: recvMeta.mime});
+                    status.textContent = `解析中（リモート依頼）: ${recvMeta.name}`;
+                    stopFlag = false; stopBtn.disabled=false;
+
+                    await processFile(landmarker, new File([blob], recvMeta.name, {type: recvMeta.mime}), p=>updateProgressUI(p), /*isRemote*/true);
+
+                    stopBtn.disabled=true;
+                    recvBuf = []; recvBytes=0; recvMeta=null;
+                    if (!stopFlag) status.textContent = `完了（リモート）: CSVをダウンロードしました`;
+                }
+                break;
+
+            case 'stop':      stopFlag = true; break;
+            case 'progress':  if (!isHost) updateProgressUI(msg); break;
+            case 'done':      if (!isHost){ status.textContent = `完了（PCで処理）：${msg.fileName}`; setTimeout(()=>{ status.textContent='待機中…'; eta.textContent=''; }, 1500);} break;
+            case 'stopped':   if (!isHost) status.textContent = '処理が停止されました（PC側）'; break;
+        }
+    }
+
 </script>
 </body>
 </html>
