@@ -19,6 +19,15 @@
         #status{font-size:14px; color:#cdd6f6}
         .muted{color:#9fb0d8}
         progress{width:100%; height:12px}
+        /* Loading overlay */
+        #loader{position:fixed; inset:0; display:none; align-items:center; justify-content:center; background:rgba(0,0,0,.55); backdrop-filter:blur(2px); z-index:9999}
+        #loader .box{background:var(--card); border:1px solid #2a334a; border-radius:12px; padding:20px; width:min(540px,92vw); color:var(--fg); box-shadow:0 6px 20px rgba(0,0,0,.35)}
+        .spinner{width:18px; height:18px; border:2px solid #3a4c70; border-top-color:var(--accent); border-radius:50%; animation:spin 1s linear infinite}
+        @keyframes spin{to{transform:rotate(360deg)}}
+        /* progress枠 + 描画canvasを重ねる */
+        #loaderProgWrap{position:relative; margin-top:10px; width:100%; aspect-ratio: 16 / 9; background:#000; border-radius:8px; overflow:hidden; border:1px solid #2a334a}
+        #loaderCanvas{position:absolute; inset:0; width:100%; height:100%; display:none}
+        #loaderProg{position:absolute; left:10px; right:10px; bottom:8px; height:12px}
         button{padding:8px 12px; border-radius:8px; border:1px solid #2a334a; background:#1b2a3f; color:#dbe8ff; cursor:pointer}
         button:disabled{opacity:.5; cursor:not-allowed}
         label{font-size:14px}
@@ -75,7 +84,8 @@
 
     <!-- プレビュー -->
     <section class="card">
-        <canvas id="c"></canvas>
+        <video id="previewVideo" controls muted loop playsinline style="width:100%; max-height:520px; background:#000; border-radius:12px"></video>
+        <canvas id="c" style="display:none"></canvas>
     </section>
 
     <!-- 処理履歴 -->
@@ -88,6 +98,21 @@
     </section>
 
     <!-- セッションUIは削除されました -->
+
+    <!-- Loading overlay -->
+    <div id="loader" role="alert" aria-live="polite">
+        <div class="box">
+            <div class="row">
+                <div class="spinner" aria-hidden="true"></div>
+                <div id="loaderText">読み込み中…</div>
+            </div>
+            <div id="loaderProgWrap">
+                <canvas id="loaderCanvas" width="640" height="360" style="display:none"></canvas>
+                <progress id="loaderProg" value="0" max="1"></progress>
+            </div>
+            <div id="loaderInfo" class="muted" style="font-size:12px; margin-top:6px"></div>
+        </div>
+    </div>
 
 </main>
 
@@ -108,6 +133,87 @@
     const ctx = canvas.getContext('2d');
     const historyList = document.getElementById('historyList');
     const recState = document.getElementById('recState');
+    const previewVideo = document.getElementById('previewVideo');
+
+    // Loader refs
+    const loader = document.getElementById('loader');
+    const loaderText = document.getElementById('loaderText');
+    const loaderProgWrap = document.getElementById('loaderProgWrap');
+    const loaderProg = document.getElementById('loaderProg');
+    const loaderInfo = document.getElementById('loaderInfo');
+    const loaderCanvas = document.getElementById('loaderCanvas');
+    const loaderCtx = loaderCanvas.getContext('2d');
+
+    // 初期化ヒント管理
+    let loaderHintTimer = null;
+    let loaderStartAt = 0;
+    let loaderMode = 'processing'; // 'init' | 'processing'
+
+    function startInitHints(){
+        clearInterval(loaderHintTimer);
+        loaderStartAt = Date.now();
+        loaderInfo.textContent = '';
+        loaderHintTimer = setInterval(()=>{
+            if (loaderMode !== 'init') return;
+            const sec = Math.floor((Date.now() - loaderStartAt)/1000);
+            let lines = [];
+            if (sec >= 5){
+                lines.push('原因候補: モデルやWASMの読み込みに時間がかかっています。');
+                lines.push('対処法: ネットワーク/サーバの応答を確認、またはローカル配信を利用してください。');
+            }
+            if (sec >= 12){
+                lines.push('原因候補: GPU初期化（WebGL/ WebGPU）が遅延しています。');
+                lines.push('対処法: 別モデル(liteなど)を選択、他タブ/アプリを閉じてメモリを確保してください。');
+            }
+            if (sec >= 20){
+                lines.push('原因候補: モバイル省電力モードやバックグラウンド動作で性能低下。');
+                lines.push('対処法: 充電接続・省電力解除・画面をONにしたままお試しください。');
+            }
+            loaderInfo.textContent = lines.join(' ');
+        }, 2000);
+    }
+    function stopInitHints(){
+        clearInterval(loaderHintTimer);
+        loaderHintTimer = null;
+    }
+
+    function showLoader(text='読み込み中…', determinate=false, mode='processing'){
+        loaderMode = mode;
+        loader.style.display = 'flex';
+        loaderText.textContent = text;
+
+        if (mode === 'init'){
+            // 初期化中はプログレス/キャンバスを表示しない（スピナーのみ）
+            loaderProg.style.display = 'none';
+            loaderCanvas.style.display = 'none';
+            startInitHints();
+        } else {
+            stopInitHints();
+            // 進捗とcanvasの表示制御（解析中）
+            if (determinate){
+                loaderProg.style.display = 'block';
+                loaderCanvas.style.display = preview.checked ? 'block' : 'none';
+            } else {
+                loaderProg.style.display = 'none';
+                loaderCanvas.style.display = 'none';
+            }
+        }
+        if (!determinate){ loaderProg.value = 0; loaderProg.max = 1; }
+        if (mode !== 'init') loaderInfo.textContent = '';
+    }
+    function updateLoaderProgress(value, max, infoText){
+        if (loaderMode !== 'processing') return;
+        if (typeof max === 'number' && max > 0){
+            loaderProg.max = max;
+            loaderProg.value = Math.min(max, Math.max(0, value));
+            loaderProg.style.display = 'block';
+        }
+        if (infoText != null) loaderInfo.textContent = infoText;
+    }
+    function hideLoader(){
+        stopInitHints();
+        loader.style.display = 'none';
+    }
 
     const modelSel = document.getElementById('model');
     const fpsInp = document.getElementById('fps');
@@ -209,11 +315,20 @@
     let recordedChunks = [];
     let recMime = null;
     let recorderStream = null;
+    let lastPreviewUrl = null;
 
-    function getSupportedWebMMime(){
-        const cands = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+    function getSupportedRecordingMime(){
         if (!('MediaRecorder' in window)) return null;
-        return cands.find(t=>MediaRecorder.isTypeSupported?.(t));
+        // iOS/SafariはMP4(H.264)のみ対応、他はWebM(VP8/VP9)優先で検出
+        const cands = [
+            'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+            'video/mp4;codecs=avc1.42E01E',
+            'video/mp4',
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm'
+        ];
+        return cands.find(t => MediaRecorder.isTypeSupported?.(t));
     }
 
     function formatTs(){
@@ -224,14 +339,15 @@
 
     function startCanvasRecording(){
         if (mediaRecorder && mediaRecorder.state !== 'inactive') return;
-        recMime = getSupportedWebMMime();
+        recMime = getSupportedRecordingMime();
         if (!recMime){
-            recState.textContent = 'WebM録画に未対応のブラウザです';
+            recState.textContent = '録画に未対応のブラウザです';
             return;
         }
         recordedChunks = [];
         const fps = Math.min(60, Math.max(1, Number(fpsInp.value)||30));
-        recorderStream = canvas.captureStream(fps);
+        const srcCanvas = (loader.style.display==='flex' && preview.checked && loaderCanvas) ? loaderCanvas : canvas;
+        recorderStream = srcCanvas.captureStream(fps);
         try{
             mediaRecorder = new MediaRecorder(recorderStream, { mimeType: recMime, videoBitsPerSecond: 6000000 });
         }catch(e){
@@ -240,13 +356,67 @@
             return;
         }
         mediaRecorder.ondataavailable = (e)=>{ if (e.data && e.data.size>0) recordedChunks.push(e.data); };
-        mediaRecorder.onstop = ()=>{
+        mediaRecorder.onstop = async ()=>{
             const blob = new Blob(recordedChunks, {type: recMime});
-            const name = `canvas_${formatTs()}_${Math.round(fps)}fps.webm`;
-            // 直近の履歴に動画を紐づけ
-            if (lastHistoryEntry){
-                setHistoryItemVideo(lastHistoryEntry, blob, name);
+            const fpsRounded = Math.round(fps);
+            let outBlob = blob;
+            const base = `canvas_${formatTs()}_${fpsRounded}fps`;
+            // 入力MIMEに応じて既定の拡張子を決定
+            let outName = `${base}.${/webm/i.test(recMime) ? 'webm' : 'mp4'}`;
+
+            // デバイスに応じた出力形式選択
+            const playableHere = isPlayableMime(recMime);
+            const onMobile = isMobileDevice();
+
+            // モバイル端末ではMP4へ強制変換（PCは従来通りWebM優先、非対応時のみ変換）
+            if (onMobile && !/mp4/i.test(recMime)){
+                try{
+                    showLoader('エンコード中…', true, 'processing');
+                    // WebM → MP4(H.264) に変換して再生/保存
+                    const res = await transcodeWebMToMP4(blob, base, fps);
+                    outBlob = res.blob;
+                    outName = res.name;
+                }catch(e){
+                    recState.textContent = 'エンコードに失敗しました（元形式のまま再生/保存します）';
+                }finally{
+                    hideLoader();
+                }
+            } else if (!onMobile && !playableHere){
+                // PCなど：元形式が再生不可の場合のみフォールバック変換
+                try{
+                    showLoader('エンコード中…', true, 'processing');
+                    if (/webm/i.test(recMime) && canPlayMP4()){
+                        // WebMが非対応だがMP4再生可能 → MP4へ変換
+                        const res = await transcodeWebMToMP4(blob, base, fps);
+                        outBlob = res.blob;
+                        outName = res.name;
+                    } else if (/mp4/i.test(recMime) && canPlayWebM()){
+                        // MP4が非対応だがWebM再生可能 → WebMへ変換
+                        const res = await transcodeMP4ToWebM(blob, base, fps);
+                        outBlob = res.blob;
+                        outName = res.name;
+                    } else {
+                        recState.textContent = 'このブラウザでは動画の再生に対応していない可能性があります（保存して別プレイヤーで再生してください）';
+                    }
+                }catch(e){
+                    recState.textContent = 'エンコードに失敗しました（元形式のまま再生/保存します）';
+                }finally{
+                    hideLoader();
+                }
             }
+
+            // 履歴に動画を紐づけ
+            if (lastHistoryEntry){
+                setHistoryItemVideo(lastHistoryEntry, outBlob, outName);
+            }
+            // プレビューに最新動画を反映
+            try {
+                if (lastPreviewUrl) URL.revokeObjectURL(lastPreviewUrl);
+                lastPreviewUrl = URL.createObjectURL(outBlob);
+                previewVideo.src = lastPreviewUrl;
+                previewVideo.play().catch(()=>{});
+            } catch(_){}
+
             // ストリームの後始末
             try { recorderStream?.getTracks().forEach(t=>t.stop()); } catch(_){}
             recorderStream = null;
@@ -271,28 +441,236 @@
         return !!(mediaRecorder && mediaRecorder.state === 'recording');
     }
 
+    // WebM再生可否（vp9/vp8/汎用の順で判定）: 定数関数として一意に定義
+    const isWebMSupported = (() => {
+        try{
+            const v=document.createElement('video');
+            const mimes=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+            return () => mimes.some(mt=>{
+                const r = v.canPlayType?.(mt) || '';
+                return r==='probably' || r==='maybe';
+            });
+        }catch{
+            return () => false;
+        }
+    })();
+
+    // FFmpeg.wasm ローダー（ローカル→CDN フォールバック）
+    // サーバーに配置する場合は、以下4ファイルを同一ディレクトリ（例: /ffmpeg）に置いてください。
+    // - ffmpeg.min.js
+    // - ffmpeg-core.js
+    // - ffmpeg-core.wasm
+    // - ffmpeg-core.worker.js
+    // 参考CDN（事前ダウンロード用）:
+    //   https://unpkg.com/@ffmpeg/ffmpeg@0.12.6/dist/ffmpeg.min.js
+    //   https://unpkg.com/@ffmpeg/core@0.12.6/dist/ffmpeg-core.js
+    //   https://unpkg.com/@ffmpeg/core@0.12.6/dist/ffmpeg-core.wasm
+    //   https://unpkg.com/@ffmpeg/core@0.12.6/dist/ffmpeg-core.worker.js
+    // WebM → MP4(H.264) 変換
+
+
+    // WebM再生可否を詳細MIMEで判定（vp9/vp8/汎用）
+    function canPlayWebM(){
+        try{
+            const v=document.createElement('video');
+            const mimes=['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+            return mimes.some(mt=>{
+                const r = v.canPlayType?.(mt) || '';
+                return r==='probably' || r==='maybe';
+            });
+        }catch{ return false; }
+    }
+
+    // FFmpeg.wasm ローダー（ローカル→CDN フォールバック）
+    // 必要ファイル（同一ディレクトリに配置してください）:
+    // - ffmpeg.min.js
+    // - ffmpeg-core.js
+    // - ffmpeg-core.wasm
+    // - ffmpeg-core.worker.js
+    //
+    // 例: /ffmpeg に配置した場合、/ffmpeg/ffmpeg.min.js と /ffmpeg/ffmpeg-core.js が参照されます。
+    const FFMPEG_SOURCES = [
+        { ffmpeg: '/ffmpeg', core: '/ffmpeg' },
+        { ffmpeg: 'https://unpkg.com/@ffmpeg/ffmpeg@0.12.6/dist', core: 'https://unpkg.com/@ffmpeg/core@0.12.6/dist' },
+        { ffmpeg: 'https://cdn.jsdelivr.net/npm/@ffmpeg/ffmpeg@0.12.6/dist', core: 'https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.6/dist' }
+    ];
+
+    function loadScript(url){
+        return new Promise((resolve, reject)=>{
+            const s=document.createElement('script');
+            s.src=url; s.async=true;
+            s.onload=()=>resolve();
+            s.onerror=()=>reject(new Error('failed to load '+url));
+            document.head.appendChild(s);
+        });
+    }
+
+    let ffmpegInstance = null;
+    async function ensureFFmpeg(){
+        if (ffmpegInstance) return ffmpegInstance;
+
+        let picked = null;
+        let lastErr = null;
+        for (const src of FFMPEG_SOURCES){
+            try{
+                await loadScript(`${src.ffmpeg}/ffmpeg.min.js`);
+                if (!(window.FFmpeg && window.FFmpeg.createFFmpeg)) throw new Error('FFmpeg UMD not available');
+                const { createFFmpeg, fetchFile } = window.FFmpeg;
+                const inst = createFFmpeg({
+                    log: true,
+                    corePath: `${src.core}/ffmpeg-core.js`
+                });
+                inst.setProgress?.(({ratio})=>{
+                    if (isFinite(ratio)) updateLoaderProgress(ratio, 1, `エンコード中… ${Math.round(ratio*100)}%`);
+                });
+                inst._fetchFile = fetchFile;
+                showLoader('エンコード準備中…', true, 'processing');
+                await inst.load();
+                ffmpegInstance = inst;
+                picked = src;
+                break;
+            }catch(e){
+                lastErr = e;
+                continue;
+            }
+        }
+        if (!ffmpegInstance){
+            throw lastErr || new Error('FFmpegの読み込みに失敗しました');
+        }
+        return ffmpegInstance;
+    }
+
+    // WebM → MP4(H.264) 変換
+    async function transcodeWebMToMP4(webmBlob, baseName, fps){
+        const ff = await ensureFFmpeg();
+        const inName = 'in.webm';
+        const outName = 'out.mp4';
+        ff.FS('writeFile', inName, await ff._fetchFile(webmBlob));
+        await ff.run(
+            '-i', inName,
+            '-c:v', 'libx264',
+            '-pix_fmt', 'yuv420p',
+            '-movflags', 'faststart',
+            '-preset', 'veryfast',
+            '-crf', '28',
+            '-an',
+            outName
+        );
+        const data = ff.FS('readFile', outName);
+        const mp4Blob = new Blob([data.buffer], { type: 'video/mp4' });
+        const outFile = `${baseName}.mp4`;
+        return { blob: mp4Blob, name: outFile };
+    }
+
+    // MP4 → WebM 変換（libvpx-vp9優先、失敗時libvpxにフォールバック）
+    async function transcodeMP4ToWebM(mp4Blob, baseName, fps){
+        const ff = await ensureFFmpeg();
+        const inName = 'in.mp4';
+        const outName = 'out.webm';
+        ff.FS('writeFile', inName, await ff._fetchFile(mp4Blob));
+        let ran = false;
+        try{
+            await ff.run(
+                '-i', inName,
+                '-c:v', 'libvpx-vp9',
+                '-pix_fmt', 'yuv420p',
+                '-b:v', '0',
+                '-crf', '37',
+                '-speed', '4',
+                '-an',
+                outName
+            );
+            ran = true;
+        }catch(_){
+            // 一部ビルドでlibvpx-vp9が入っていない場合のフォールバック
+        }
+        if (!ran){
+            await ff.run(
+                '-i', inName,
+                '-c:v', 'libvpx',
+                '-pix_fmt', 'yuv420p',
+                '-b:v', '2M',
+                '-deadline', 'realtime',
+                '-an',
+                outName
+            );
+        }
+        const data = ff.FS('readFile', outName);
+        const webmBlob = new Blob([data.buffer], { type: 'video/webm' });
+        const outFile = `${baseName}.webm`;
+        return { blob: webmBlob, name: outFile };
+    }
+
+    // ブラウザのvideo再生可否を判定
+    function canPlayMime(mime){
+        try{
+            const v=document.createElement('video');
+            return !!(v.canPlayType && v.canPlayType(mime||''));
+        }catch{ return false; }
+    }
+
+    // MP4再生可否（H.264系優先で判定）
+    function canPlayMP4(){
+        try{
+            const v=document.createElement('video');
+            const mimes=['video/mp4;codecs="avc1.42E01E,mp4a.40.2"','video/mp4;codecs="avc1.42E01E"','video/mp4'];
+            return mimes.some(mt=>{
+                const r=v.canPlayType?.(mt)||'';
+                return r==='probably'||r==='maybe';
+            });
+        }catch{ return false; }
+    }
+
+    // モバイル端末判定（UA/UA-CHの両方で判定）
+    function isMobileDevice(){
+        try{
+            if (navigator.userAgentData && typeof navigator.userAgentData.mobile === 'boolean'){
+                if (navigator.userAgentData.mobile) return true;
+            }
+        }catch(_){}
+        try{
+            const ua = navigator.userAgent || '';
+            return /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua);
+        }catch{
+            return false;
+        }
+    }
+
+    // BlobのMIMEが現在のブラウザで再生可能か
+    function isPlayableMime(mime){
+        if (!mime) return false;
+        if (/webm/i.test(mime)) return canPlayWebM();
+        if (/mp4|mp4v|mp4a|avc1|h264|h\.264|h_264|mp42|isom|hvc1|hev1/i.test(mime)) return canPlayMP4();
+        return !!canPlayMime(mime);
+    }
+
+
     // 録画対応可否の表示のみ
     (function initRecordingUI(){
-        const supported = !!getSupportedWebMMime();
+        const supported = !!getSupportedRecordingMime();
         if (!supported){
-            recState.textContent = 'WebM録画は未対応';
+            recState.textContent = '録画に未対応のブラウザです';
         }
     })();
 
     // ==========================
     // Pose runtime
     // ==========================
+    showLoader('初期化中…', false, 'init');
     const filesetResolver = await FilesetResolver.forVisionTasks('./tasks-vision/wasm');
     const drawingUtils = new DrawingUtils(ctx);
     let landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
         baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
         runningMode: 'VIDEO', numPoses: 1
     });
+    hideLoader();
     modelSel.addEventListener('change', async ()=>{
+        showLoader('モデルを読み込み中…', false, 'init');
         landmarker = await PoseLandmarker.createFromOptions(filesetResolver, {
             baseOptions: { modelAssetPath: modelSel.value, delegate: 'GPU' },
             runningMode: 'VIDEO', numPoses: 1
         });
+        hideLoader();
     });
 
     // ==========================
@@ -323,6 +701,7 @@
 
     async function startLocal(files){
         stopFlag=false; stopBtn.disabled=false;
+        showLoader('解析中…', true);
         for (const f of files){
             if (stopFlag) break;
             status.textContent = `${f.name} を解析中…`;
@@ -330,13 +709,17 @@
             if (stopFlag) break;
             status.textContent = `${f.name} 完了。CSVをダウンロードしました。`;
         }
+        hideLoader();
         stopBtn.disabled=true;
         if (!stopFlag) setTimeout(()=>{ status.textContent='待機中…'; eta.textContent=''; }, 1500);
     }
 
     function updateProgressUI({fidx, totalFrames, etaSec}){
         prog.max = 1; prog.value = totalFrames? (fidx/totalFrames):0; prog.style.display='block';
-        eta.textContent = `残り時間: ${formatSec(etaSec)}`;
+        const etaText = `残り時間: ${formatSec(etaSec)}`;
+        eta.textContent = etaText;
+        // ローダーにも反映
+        updateLoaderProgress(fidx, totalFrames, etaText);
     }
     function formatSec(s){
         if (!isFinite(s)||s<0) return '--:--';
@@ -367,6 +750,12 @@
         canvas.height = video.videoHeight || 720;
         // レイアウトが歪まないようにアスペクト比を付与
         try { canvas.style.aspectRatio = `${canvas.width} / ${canvas.height}`; } catch(_){}
+        // ローダー内canvasの解像度・比率も合わせる
+        try {
+            loaderCanvas.width = canvas.width;
+            loaderCanvas.height = canvas.height;
+            loaderProgWrap.style.aspectRatio = `${canvas.width} / ${canvas.height}`;
+        } catch(_){}
 
         // 録画が未実行なら自動開始
         let autoRec = false;
@@ -437,12 +826,16 @@
     }
 
     function draw(res,video){
-        ctx.clearRect(0,0,canvas.width,canvas.height);
-        ctx.drawImage(video,0,0,canvas.width,canvas.height);
+        const useLoader = (loader.style.display === 'flex') && preview.checked;
+        const targetCtx = useLoader ? loaderCtx : ctx;
+        const targetCanvas = targetCtx.canvas;
+        const du = useLoader ? new DrawingUtils(targetCtx) : new DrawingUtils(targetCtx); // 明示的にその都度バインド
+        targetCtx.clearRect(0,0,targetCanvas.width,targetCanvas.height);
+        targetCtx.drawImage(video,0,0,targetCanvas.width,targetCanvas.height);
         if(res&&res.landmarks){
             for(const lms of res.landmarks){
-                drawingUtils.drawLandmarks(lms,{color:'#0ff'});
-                drawingUtils.drawConnectors(lms, vision.PoseLandmarker.POSE_CONNECTIONS,{color:'#0af'});
+                du.drawLandmarks(lms,{color:'#0ff'});
+                du.drawConnectors(lms, vision.PoseLandmarker.POSE_CONNECTIONS,{color:'#0af'});
             }
         }
     }
