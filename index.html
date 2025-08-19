@@ -14,7 +14,8 @@
         .row{display:flex; gap:10px; align-items:center; flex-wrap:wrap}
         .drop{display:flex;align-items:center;justify-content:center;text-align:center; padding:40px; border:2px dashed #3a4c70; border-radius:14px; background: #0d1220; color:#b8c1de; cursor:pointer}
         .drop.dragover{border-color:var(--accent); box-shadow: 0 0 0 3px rgba(93,208,255,.16) inset}
-        video,canvas{width:100%; max-height:520px; background:#000; border-radius:12px;}
+        video{width:100%; max-height:520px; background:#000; border-radius:12px;}
+        canvas{width:100%; height:auto; background:#000; border-radius:12px;}
         #status{font-size:14px; color:#cdd6f6}
         .muted{color:#9fb0d8}
         progress{width:100%; height:12px}
@@ -46,6 +47,7 @@
 
         <div class="row" style="margin-top:10px">
             <button id="stopBtn" disabled>停止</button>
+            <span id="recState" class="muted"></span>
         </div>
 
         <div id="status" class="row" style="margin-top:6px">待機中…</div>
@@ -76,6 +78,15 @@
         <canvas id="c"></canvas>
     </section>
 
+    <!-- 処理履歴 -->
+    <section class="card">
+        <div class="row">
+            <strong>処理履歴</strong>
+            <span class="muted" style="font-size:12px">完了した処理のCSV/動画をダウンロードできます</span>
+        </div>
+        <div id="historyList" style="margin-top:10px; display:flex; flex-direction:column; gap:8px;"></div>
+    </section>
+
     <!-- セッションUIは削除されました -->
 
 </main>
@@ -95,6 +106,8 @@
     const eta = document.getElementById('eta');
     const canvas = document.getElementById('c');
     const ctx = canvas.getContext('2d');
+    const historyList = document.getElementById('historyList');
+    const recState = document.getElementById('recState');
 
     const modelSel = document.getElementById('model');
     const fpsInp = document.getElementById('fps');
@@ -122,6 +135,149 @@
         'left_heel','right_heel',
         'left_foot_index','right_foot_index'
     ];
+
+    // ==========================
+    // 履歴管理
+    // ==========================
+    const historyItems = [];
+    let lastHistoryEntry = null;
+
+    function fmtDate(d=new Date()){
+        const pad=n=>String(n).padStart(2,'0');
+        return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    }
+
+    function addHistoryItem({label,fps,csvBlob,csvName}){
+        const entry = {
+            label, fps, when: new Date(),
+            csvBlob, csvName,
+            videoBlob: null, videoName: null,
+            node: null, btnCsv: null, btnVideo: null
+        };
+        const row = document.createElement('div');
+        row.className = 'row';
+        row.style.justifyContent = 'space-between';
+        row.style.alignItems = 'center';
+        row.style.flexWrap = 'wrap';
+
+        const info = document.createElement('div');
+        const title = document.createElement('div');
+        title.innerHTML = `<strong>${label}</strong> <span class="muted" style="font-size:12px">${Math.round(fps)}fps</span>`;
+        const time = document.createElement('div');
+        time.className = 'muted';
+        time.style.fontSize = '12px';
+        time.textContent = fmtDate(entry.when);
+        info.appendChild(title); info.appendChild(time);
+
+        const actions = document.createElement('div');
+        actions.className = 'row';
+        actions.style.gap = '8px';
+
+        const btnCsv = document.createElement('button');
+        btnCsv.textContent = 'CSVを保存';
+        btnCsv.onclick = ()=> downloadBlob(entry.csvBlob, entry.csvName);
+
+        const btnVideo = document.createElement('button');
+        btnVideo.textContent = '動画を保存';
+        btnVideo.disabled = true;
+        btnVideo.onclick = ()=>{ if(entry.videoBlob) downloadBlob(entry.videoBlob, entry.videoName); };
+
+        actions.appendChild(btnCsv);
+        actions.appendChild(btnVideo);
+
+        row.appendChild(info);
+        row.appendChild(actions);
+
+        entry.node = row;
+        entry.btnCsv = btnCsv;
+        entry.btnVideo = btnVideo;
+
+        historyItems.push(entry);
+        historyList?.prepend(row);
+        return entry;
+    }
+
+    function setHistoryItemVideo(entry, blob, name){
+        if (!entry) return;
+        entry.videoBlob = blob;
+        entry.videoName = name;
+        if (entry.btnVideo) entry.btnVideo.disabled = !blob;
+    }
+
+    // Canvas録画（WebM）設定
+    let mediaRecorder = null;
+    let recordedChunks = [];
+    let recMime = null;
+    let recorderStream = null;
+
+    function getSupportedWebMMime(){
+        const cands = ['video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+        if (!('MediaRecorder' in window)) return null;
+        return cands.find(t=>MediaRecorder.isTypeSupported?.(t));
+    }
+
+    function formatTs(){
+        const d=new Date();
+        const pad=n=>String(n).padStart(2,'0');
+        return `${d.getFullYear()}${pad(d.getMonth()+1)}${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+    }
+
+    function startCanvasRecording(){
+        if (mediaRecorder && mediaRecorder.state !== 'inactive') return;
+        recMime = getSupportedWebMMime();
+        if (!recMime){
+            recState.textContent = 'WebM録画に未対応のブラウザです';
+            return;
+        }
+        recordedChunks = [];
+        const fps = Math.min(60, Math.max(1, Number(fpsInp.value)||30));
+        recorderStream = canvas.captureStream(fps);
+        try{
+            mediaRecorder = new MediaRecorder(recorderStream, { mimeType: recMime, videoBitsPerSecond: 6000000 });
+        }catch(e){
+            recState.textContent = 'MediaRecorderの初期化に失敗しました';
+            recorderStream = null;
+            return;
+        }
+        mediaRecorder.ondataavailable = (e)=>{ if (e.data && e.data.size>0) recordedChunks.push(e.data); };
+        mediaRecorder.onstop = ()=>{
+            const blob = new Blob(recordedChunks, {type: recMime});
+            const name = `canvas_${formatTs()}_${Math.round(fps)}fps.webm`;
+            // 直近の履歴に動画を紐づけ
+            if (lastHistoryEntry){
+                setHistoryItemVideo(lastHistoryEntry, blob, name);
+            }
+            // ストリームの後始末
+            try { recorderStream?.getTracks().forEach(t=>t.stop()); } catch(_){}
+            recorderStream = null;
+            mediaRecorder = null;
+            recState.textContent = '録画停止';
+        };
+        mediaRecorder.start(250);
+        recState.textContent = '録画中…';
+    }
+
+    function stopCanvasRecording(){
+        if (mediaRecorder && mediaRecorder.state !== 'inactive'){
+            mediaRecorder.stop();
+        } else if (recorderStream){
+            try { recorderStream.getTracks().forEach(t=>t.stop()); } catch(_){}
+            recorderStream = null;
+            mediaRecorder = null;
+            recState.textContent = '録画停止';
+        }
+    }
+    function isRecording(){
+        return !!(mediaRecorder && mediaRecorder.state === 'recording');
+    }
+
+    // 録画対応可否の表示のみ
+    (function initRecordingUI(){
+        const supported = !!getSupportedWebMMime();
+        if (!supported){
+            recState.textContent = 'WebM録画は未対応';
+        }
+    })();
 
     // ==========================
     // Pose runtime
@@ -209,6 +365,15 @@
 
         canvas.width = video.videoWidth || 1280;
         canvas.height = video.videoHeight || 720;
+        // レイアウトが歪まないようにアスペクト比を付与
+        try { canvas.style.aspectRatio = `${canvas.width} / ${canvas.height}`; } catch(_){}
+
+        // 録画が未実行なら自動開始
+        let autoRec = false;
+        if (!isRecording()){
+            startCanvasRecording();
+            autoRec = true;
+        }
 
         const targetFps = Math.min(60, Math.max(1, Number(fpsInp.value)||30));
         const step = 1/targetFps;
@@ -249,9 +414,26 @@
             const csv = rows.join('\n');
             const outName = file.name.replace(/\.[^.]+$/, '') + `_pose_${useWorld.checked? 'world_':''}${Math.round(targetFps)}fps.csv`;
             download(csv, outName);
+
+            // 履歴エントリを作成（動画は録画停止時に紐づけ）
+            const csvBlob = new Blob([csv], {type:'text/csv'});
+            lastHistoryEntry = addHistoryItem({
+                label: file.name,
+                fps: targetFps,
+                csvBlob,
+                csvName: outName
+            });
         } else {
             status.textContent = '処理を停止しました';
         }
+        // 自動開始していた場合は録画を停止（onstopで履歴へ動画を紐づけ）
+        if (autoRec && isRecording()){
+            stopCanvasRecording();
+        }
+        // 動画のリソースを確実に解放
+        try { video.pause(); } catch(_){}
+        try { URL.revokeObjectURL(video.src); } catch(_){}
+        try { video.removeAttribute('src'); video.load(); } catch(_){}
     }
 
     function draw(res,video){
@@ -300,6 +482,11 @@
     const num=n=>n==null?"" : (+n).toFixed(6);
     function download(text,name){
         const blob=new Blob([text],{type:'text/csv'});
+        const a=document.createElement('a');
+        a.href=URL.createObjectURL(blob); a.download=name; a.click();
+        setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+    }
+    function downloadBlob(blob,name){
         const a=document.createElement('a');
         a.href=URL.createObjectURL(blob); a.download=name; a.click();
         setTimeout(()=>URL.revokeObjectURL(a.href),10000);
